@@ -13,6 +13,7 @@
 
 /.github/*
 !/.github/workflows/
+!/.github/lucia-shape-vicki.png
 /plugin/*
 !/plugin/BUILD.md
 !/plugin/RE.md

@@ -2,6 +2,8 @@
 
 A VISE mod for GTA VI that lets you adjust Lucia’s body shape in game and switch to Mandy or Vicki, with separate presets and settings for each look.
 
+![Lucia Shape’s in-game sliders with Vicki selected in the VISE menu](.github/lucia-shape-vicki.png)
+
 ## Installation
 
 For GTA VI single player, Xbox Series build 1.0.2.1, using the Windows x64 runner or Proton.
