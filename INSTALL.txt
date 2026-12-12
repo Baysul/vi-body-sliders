@@ -1,0 +1,27 @@
+Lucia Shape
+
+Use the Xbox Series 1.0.2.1 game build in single player with the Windows x64
+runner and VISE 0.4.0, including vise-menu. This also works under Proton.
+https://github.com/letilav0/VISE/releases/tag/v0.4.0
+
+1. Close the game. If upgrading, back up any edits to presets.ini.
+2. Open the folder containing the runner executable and vise_core.dll.
+   Merge this ZIP's plugins folder into the existing plugins folder.
+   Keep the other plugins and your lucia-shape-state.ini file.
+
+   plugins/
+     lucia-shape.asi
+     lucia-shape/
+       presets.ini
+
+3. Start as Lucia. Press F4 and open Extensions & Custom Menus > Lucia Shape.
+   With the standard menu, press Enter on Play as to cycle looks. Use the
+   next, previous, + and - rows to adjust presets and shape. The optional
+   slider menu uses Left and Right. Allow about two seconds per switch.
+
+On Proton, if F4 does nothing and vise.log never updates, check the VISE
+loader. The xinput1_4.dll loader uses WINEDLLOVERRIDES="xinput1_4=n,b".
+
+To remove the mod, select Lucia, wait for her original outfit to return,
+turn off Apply shape and quit. Remove plugins/lucia-shape.asi. Keep the
+lucia-shape folder if you want to retain your settings.

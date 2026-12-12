@@ -1,0 +1,507 @@
+diff --git a/plugins/vise-menu/src/plugin_entry.cpp b/plugins/vise-menu/src/plugin_entry.cpp
+index 076bbba..054ac46 100644
+--- a/plugins/vise-menu/src/plugin_entry.cpp
++++ b/plugins/vise-menu/src/plugin_entry.cpp
+@@ -186,6 +186,11 @@ VISE_PLUGIN_EXPORT const vise_menu_ext_v1* VISE_CALL vise_menu_get_ext_v1(void)
+     return vise_menu::global_plugin_menu_ext_v1();
+ }
+ 
++// Downstream patch: slider and choice rows (see vise_menu_sliders_v1).
++VISE_PLUGIN_EXPORT const vise_menu_sliders_v1* VISE_CALL vise_menu_get_sliders_v1(void) {
++    return vise_menu::global_plugin_menu_sliders_v1();
++}
++
+ VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_register_submenu(
+     const char* page_id,
+     const char* title,
+diff --git a/plugins/vise-menu/src/plugin_menu_registry.hpp b/plugins/vise-menu/src/plugin_menu_registry.hpp
+index 125a5f0..7c4bb71 100644
+--- a/plugins/vise-menu/src/plugin_menu_registry.hpp
++++ b/plugins/vise-menu/src/plugin_menu_registry.hpp
+@@ -5,6 +5,7 @@
+ #include <vise.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <atomic>
+ #include <cctype>
+ #include <chrono>
+@@ -98,6 +99,67 @@ static inline int vise_menu_ext_compatible(const vise_menu_ext_v1* ext)
+     return 1;
+ }
+ 
++/*
++ * Slider and choice rows (a downstream patch, not upstream VISE), exported as
++ * `const vise_menu_sliders_v1* vise_menu_get_sliders_v1(void)`. Items share
++ * the extension registry: page ids are vise_menu_ext_v1 submenus, and
++ * vise_menu_ext_v1::unregister_item removes them. Left/Right adjusts the row
++ * at once; `fn` then runs on the game script thread, like actions.
++ */
++#define VISE_MENU_SLIDERS_ABI_MAJOR 1
++#define VISE_MENU_SLIDERS_ABI_MINOR 0
++
++typedef void (VISE_CALL *vise_menu_slider_fn)(void* user, float value);
++typedef void (VISE_CALL *vise_menu_choice_fn)(void* user, int32_t index);
++
++typedef struct vise_menu_sliders_v1 {
++    uint32_t size;
++    uint16_t abi_major;
++    uint16_t abi_minor;
++
++    /* A float row stepped by `step` within min..max (min < max, step > 0). */
++    vise_status_t (VISE_CALL *register_slider)(
++        const char* page_id,
++        const char* label,
++        const char* description,
++        float initial_value,
++        float min_value,
++        float max_value,
++        float step,
++        vise_menu_slider_fn fn,
++        void* user,
++        vise_menu_ext_handle_t* out_handle);
++
++    /* Shows a value the plugin set itself (fn is not called). */
++    vise_status_t (VISE_CALL *set_slider_value)(
++        vise_menu_ext_handle_t handle,
++        float value);
++
++    /* A row that cycles through 1..64 labels; `fn` gets the new index. */
++    vise_status_t (VISE_CALL *register_choice)(
++        const char* page_id,
++        const char* label,
++        const char* description,
++        const char* const* options,
++        uint32_t option_count,
++        int32_t initial_index,
++        vise_menu_choice_fn fn,
++        void* user,
++        vise_menu_ext_handle_t* out_handle);
++
++    vise_status_t (VISE_CALL *set_choice_index)(
++        vise_menu_ext_handle_t handle,
++        int32_t index);
++} vise_menu_sliders_v1;
++
++typedef const vise_menu_sliders_v1* (VISE_CALL *vise_menu_get_sliders_v1_fn)(void);
++
++static inline int vise_menu_sliders_compatible(const vise_menu_sliders_v1* t)
++{
++    return t && t->size >= sizeof(vise_menu_sliders_v1) && t->abi_major == VISE_MENU_SLIDERS_ABI_MAJOR &&
++           t->register_slider && t->set_slider_value && t->register_choice && t->set_choice_index;
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
+@@ -118,8 +180,12 @@ enum class ExtSource : uint8_t {
+ enum class ExtItemKind : uint8_t {
+     Action = 0,
+     Toggle = 1,
++    Slider = 2,
++    Choice = 3,
+ };
+ 
++inline constexpr std::size_t kMaxExtChoices = 64u;
++
+ struct ExtSubmenuSnapshot {
+     vise_menu_ext_handle_t handle = 0u;
+     std::string page_id;
+@@ -138,6 +204,12 @@ struct ExtItemSnapshot {
+     std::string description;
+     bool toggle_state = false;
+     ExtSource source = ExtSource::NativePlugin;
++    float slider_value = 0.0f;
++    float slider_min = 0.0f;
++    float slider_max = 1.0f;
++    float slider_step = 0.1f;
++    std::vector<std::string> choices;
++    int choice_index = 0;
+ };
+ 
+ namespace plugin_menu_detail {
+@@ -414,6 +486,145 @@ public:
+         return VISE_OK;
+     }
+ 
++    // Native-plugin slider: a float within [min_value, max_value] stepped by `step`.
++    vise_status_t register_slider(std::string_view page_id,
++                                  std::string_view label,
++                                  std::string_view description,
++                                  float initial_value,
++                                  float min_value,
++                                  float max_value,
++                                  float step,
++                                  std::function<void(float)> callback,
++                                  vise_menu_ext_handle_t* out_handle) {
++        if (!out_handle) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        *out_handle = 0u;
++        if (!callback || !std::isfinite(initial_value) || !std::isfinite(min_value) ||
++            !std::isfinite(max_value) || !std::isfinite(step) || !(min_value < max_value) ||
++            !(step > 0.0f)) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        ItemEntry item{};
++        if (const vise_status_t st = prepare_native_item(page_id, label, description, item); st != VISE_OK) {
++            return st;
++        }
++        item.kind = ExtItemKind::Slider;
++        item.slider_min = min_value;
++        item.slider_max = max_value;
++        item.slider_step = step;
++        item.slider_value = std::clamp(initial_value, min_value, max_value);
++        item.on_slider = std::move(callback);
++        return add_item(std::move(item), out_handle);
++    }
++
++    // Native-plugin choice: cycles through 1..kMaxExtChoices labels.
++    vise_status_t register_choice(std::string_view page_id,
++                                  std::string_view label,
++                                  std::string_view description,
++                                  const std::vector<std::string>& options,
++                                  int initial_index,
++                                  std::function<void(int)> callback,
++                                  vise_menu_ext_handle_t* out_handle) {
++        if (!out_handle) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        *out_handle = 0u;
++        if (!callback || options.empty() || options.size() > kMaxExtChoices) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        ItemEntry item{};
++        if (const vise_status_t st = prepare_native_item(page_id, label, description, item); st != VISE_OK) {
++            return st;
++        }
++        for (const auto& o : options) {
++            std::string clean = plugin_menu_detail::sanitize_ext_text(o, 48u);
++            if (clean.empty()) {
++                return VISE_ERR_INVALID_ARG;
++            }
++            item.choices.push_back(std::move(clean));
++        }
++        item.kind = ExtItemKind::Choice;
++        item.choice_index = std::clamp(initial_index, 0, static_cast<int>(item.choices.size()) - 1);
++        item.on_choice = std::move(callback);
++        return add_item(std::move(item), out_handle);
++    }
++
++    vise_status_t set_slider_value(vise_menu_ext_handle_t handle, float value) {
++        if (handle == 0u || !std::isfinite(value)) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        std::lock_guard<std::mutex> lk(mutex_);
++        auto it = std::find_if(items_.begin(), items_.end(),
++                               [&](const ItemEntry& i) { return i.handle == handle; });
++        if (it == items_.end() || it->kind != ExtItemKind::Slider) {
++            return VISE_ERR_NOT_FOUND;
++        }
++        it->slider_value = std::clamp(value, it->slider_min, it->slider_max);
++        return VISE_OK;
++    }
++
++    vise_status_t set_choice_index(vise_menu_ext_handle_t handle, int index) {
++        if (handle == 0u) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        std::lock_guard<std::mutex> lk(mutex_);
++        auto it = std::find_if(items_.begin(), items_.end(),
++                               [&](const ItemEntry& i) { return i.handle == handle; });
++        if (it == items_.end() || it->kind != ExtItemKind::Choice || it->choices.empty()) {
++            return VISE_ERR_NOT_FOUND;
++        }
++        it->choice_index = std::clamp(index, 0, static_cast<int>(it->choices.size()) - 1);
++        return VISE_OK;
++    }
++
++    // Runs the plugin's callback (outside the lock) with `value` clamped to the
++    // row's range. It does not store the value: the press already did
++    // (set_slider_value), and a queued older press must not undo a newer one.
++    bool invoke_slider(vise_menu_ext_handle_t handle, float value) {
++        std::function<void(float)> cb;
++        float v = value;
++        {
++            std::lock_guard<std::mutex> lk(mutex_);
++            auto it = std::find_if(items_.begin(), items_.end(),
++                                   [&](const ItemEntry& i) { return i.handle == handle; });
++            if (it == items_.end() || it->kind != ExtItemKind::Slider || !std::isfinite(value)) {
++                return false;
++            }
++            v = std::clamp(value, it->slider_min, it->slider_max);
++            cb = it->on_slider;
++        }
++        if (cb) {
++            try {
++                cb(v);
++            } catch (...) {
++            }
++        }
++        return true;
++    }
++
++    bool invoke_choice(vise_menu_ext_handle_t handle, int index) {
++        std::function<void(int)> cb;
++        int i = index;
++        {
++            std::lock_guard<std::mutex> lk(mutex_);
++            auto it = std::find_if(items_.begin(), items_.end(),
++                                   [&](const ItemEntry& e) { return e.handle == handle; });
++            if (it == items_.end() || it->kind != ExtItemKind::Choice || it->choices.empty()) {
++                return false;
++            }
++            i = std::clamp(index, 0, static_cast<int>(it->choices.size()) - 1);   // not stored: see invoke_slider
++            cb = it->on_choice;
++        }
++        if (cb) {
++            try {
++                cb(i);
++            } catch (...) {
++            }
++        }
++        return true;
++    }
++
+     vise_status_t set_toggle_state(vise_menu_ext_handle_t handle, bool enabled) {
+         if (handle == 0u) {
+             return VISE_ERR_INVALID_ARG;
+@@ -562,6 +773,12 @@ public:
+                     item.description,
+                     item.toggle_state,
+                     item.source,
++                    item.slider_value,
++                    item.slider_min,
++                    item.slider_max,
++                    item.slider_step,
++                    item.choices,
++                    item.choice_index,
+                 });
+             }
+         }
+@@ -866,8 +1083,57 @@ private:
+         ExtSource source = ExtSource::NativePlugin;
+         std::function<void()> on_action;
+         std::function<void(bool)> on_toggle;
++        float slider_value = 0.0f;
++        float slider_min = 0.0f;
++        float slider_max = 1.0f;
++        float slider_step = 0.1f;
++        std::vector<std::string> choices;
++        int choice_index = 0;
++        std::function<void(float)> on_slider;
++        std::function<void(int)> on_choice;
+     };
+ 
++    // Shared by register_slider / register_choice: sanitizes and checks the page.
++    vise_status_t prepare_native_item(std::string_view page_id,
++                                      std::string_view label,
++                                      std::string_view description,
++                                      ItemEntry& item) {
++        const std::string clean_page = plugin_menu_detail::sanitize_ext_id(page_id);
++        if (!page_id.empty() && clean_page.empty()) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        const std::string clean_label = plugin_menu_detail::sanitize_ext_text(label, 80u);
++        if (clean_label.empty()) {
++            return VISE_ERR_INVALID_ARG;
++        }
++        item.page_id = clean_page;
++        item.command_id = clean_label;
++        item.label = clean_label;
++        item.description = plugin_menu_detail::sanitize_ext_text(description, 240u);
++        item.source = ExtSource::NativePlugin;
++        return VISE_OK;
++    }
++
++    vise_status_t add_item(ItemEntry item, vise_menu_ext_handle_t* out_handle) {
++        std::lock_guard<std::mutex> lk(mutex_);
++        if (items_.size() >= kMaxExtItems) {
++            return VISE_ERR_OUT_OF_MEMORY;
++        }
++        if (!item.page_id.empty()) {
++            const bool page_exists = std::any_of(
++                submenus_.begin(), submenus_.end(),
++                [&](const SubmenuEntry& sm) { return sm.page_id == item.page_id; });
++            if (!page_exists) {
++                return VISE_ERR_NOT_FOUND;
++            }
++        }
++        const vise_menu_ext_handle_t handle = next_handle_++;
++        item.handle = handle;
++        items_.push_back(std::move(item));
++        *out_handle = handle;
++        return VISE_OK;
++    }
++
+     void remove_luau_entries_locked() {
+         submenus_.erase(
+             std::remove_if(submenus_.begin(), submenus_.end(),
+@@ -1023,6 +1289,77 @@ inline int32_t VISE_CALL ext_is_menu_open(void) {
+     return global_plugin_menu_registry().menu_open() ? 1 : 0;
+ }
+ 
++inline vise_status_t VISE_CALL ext_register_slider(const char* page_id,
++                                                   const char* label,
++                                                   const char* description,
++                                                   float initial_value,
++                                                   float min_value,
++                                                   float max_value,
++                                                   float step,
++                                                   vise_menu_slider_fn fn,
++                                                   void* user,
++                                                   vise_menu_ext_handle_t* out_handle) {
++    if (!label || !fn || !out_handle) {
++        return VISE_ERR_INVALID_ARG;
++    }
++    try {
++        return global_plugin_menu_registry().register_slider(
++            page_id ? page_id : "", label, description ? description : "", initial_value, min_value, max_value,
++            step, [fn, user](float v) { fn(user, v); }, out_handle);
++    } catch (const std::bad_alloc&) {
++        return VISE_ERR_OUT_OF_MEMORY;
++    } catch (...) {
++        return VISE_ERR_INTERNAL;
++    }
++}
++
++inline vise_status_t VISE_CALL ext_set_slider_value(vise_menu_ext_handle_t handle, float value) {
++    try {
++        return global_plugin_menu_registry().set_slider_value(handle, value);
++    } catch (...) {
++        return VISE_ERR_INTERNAL;
++    }
++}
++
++inline vise_status_t VISE_CALL ext_register_choice(const char* page_id,
++                                                   const char* label,
++                                                   const char* description,
++                                                   const char* const* options,
++                                                   uint32_t option_count,
++                                                   int32_t initial_index,
++                                                   vise_menu_choice_fn fn,
++                                                   void* user,
++                                                   vise_menu_ext_handle_t* out_handle) {
++    if (!label || !fn || !out_handle || !options || option_count == 0u || option_count > kMaxExtChoices) {
++        return VISE_ERR_INVALID_ARG;
++    }
++    try {
++        std::vector<std::string> opts;
++        opts.reserve(option_count);
++        for (uint32_t i = 0; i < option_count; ++i) {
++            if (!options[i]) {
++                return VISE_ERR_INVALID_ARG;
++            }
++            opts.emplace_back(options[i]);
++        }
++        return global_plugin_menu_registry().register_choice(
++            page_id ? page_id : "", label, description ? description : "", opts, initial_index,
++            [fn, user](int i) { fn(user, static_cast<int32_t>(i)); }, out_handle);
++    } catch (const std::bad_alloc&) {
++        return VISE_ERR_OUT_OF_MEMORY;
++    } catch (...) {
++        return VISE_ERR_INTERNAL;
++    }
++}
++
++inline vise_status_t VISE_CALL ext_set_choice_index(vise_menu_ext_handle_t handle, int32_t index) {
++    try {
++        return global_plugin_menu_registry().set_choice_index(handle, index);
++    } catch (...) {
++        return VISE_ERR_INTERNAL;
++    }
++}
++
+ } // namespace plugin_menu_abi_trampolines
+ 
+ [[nodiscard]] inline const vise_menu_ext_v1* global_plugin_menu_ext_v1() noexcept {
+@@ -1041,4 +1378,17 @@ inline int32_t VISE_CALL ext_is_menu_open(void) {
+     return &kTable;
+ }
+ 
++[[nodiscard]] inline const vise_menu_sliders_v1* global_plugin_menu_sliders_v1() noexcept {
++    static const vise_menu_sliders_v1 kSliders = {
++        sizeof(vise_menu_sliders_v1),
++        VISE_MENU_SLIDERS_ABI_MAJOR,
++        VISE_MENU_SLIDERS_ABI_MINOR,
++        &plugin_menu_abi_trampolines::ext_register_slider,
++        &plugin_menu_abi_trampolines::ext_set_slider_value,
++        &plugin_menu_abi_trampolines::ext_register_choice,
++        &plugin_menu_abi_trampolines::ext_set_choice_index,
++    };
++    return &kSliders;
++}
++
+ } // namespace vise_menu
+diff --git a/plugins/vise-menu/src/trainer.cpp b/plugins/vise-menu/src/trainer.cpp
+index 7a888f9..48e6d1a 100644
+--- a/plugins/vise-menu/src/trainer.cpp
++++ b/plugins/vise-menu/src/trainer.cpp
+@@ -13734,6 +13734,33 @@ MenuPage Trainer::build_extensions_page() {
+                     });
+                 r.right_text = (item.source == ExtSource::LuauJson) ? "Luau" : "Plugin";
+                 p.rows.push_back(std::move(r));
++            } else if (item.kind == ExtItemKind::Slider) {
++                // The registry value is updated at once so the rebuilt row shows it;
++                // the plugin's callback runs on the script thread like actions do.
++                MenuRow r = make_float_slider(item_label, item_desc, item.slider_value, item.slider_min,
++                    item.slider_max, item.slider_step, "%.2f",
++                    [this, h](float v) {
++                        auto* reg_ptr = &extension_registry();
++                        (void)reg_ptr->set_slider_value(h, v);
++                        if (inv_.ready()) {
++                            enqueue([reg_ptr, h, v]() { (void)reg_ptr->invoke_slider(h, v); });
++                        } else {
++                            (void)reg_ptr->invoke_slider(h, v);
++                        }
++                    });
++                p.rows.push_back(std::move(r));
++            } else if (item.kind == ExtItemKind::Choice) {
++                MenuRow r = make_choice(item_label, item_desc, item.choices, item.choice_index,
++                    [this, h](int i) {
++                        auto* reg_ptr = &extension_registry();
++                        (void)reg_ptr->set_choice_index(h, i);
++                        if (inv_.ready()) {
++                            enqueue([reg_ptr, h, i]() { (void)reg_ptr->invoke_choice(h, i); });
++                        } else {
++                            (void)reg_ptr->invoke_choice(h, i);
++                        }
++                    });
++                p.rows.push_back(std::move(r));
+             } else {
+                 MenuRow r = make_action(item_label, item_desc,
+                     [this, h]() {
+@@ -13837,6 +13864,33 @@ MenuPage Trainer::build_extension_submenu_page(const std::string& page_id) {
+                     notify(item_label + (enabled ? " ON" : " OFF"));
+                 });
+             p.rows.push_back(std::move(r));
++        } else if (item.kind == ExtItemKind::Slider) {
++            // The registry value is updated at once so the rebuilt row shows it;
++            // the plugin's callback runs on the script thread like actions do.
++            MenuRow r = make_float_slider(item_label, item_desc, item.slider_value, item.slider_min,
++                item.slider_max, item.slider_step, "%.2f",
++                [this, h](float v) {
++                    auto* reg_ptr = &extension_registry();
++                    (void)reg_ptr->set_slider_value(h, v);
++                    if (inv_.ready()) {
++                        enqueue([reg_ptr, h, v]() { (void)reg_ptr->invoke_slider(h, v); });
++                    } else {
++                        (void)reg_ptr->invoke_slider(h, v);
++                    }
++                });
++            p.rows.push_back(std::move(r));
++        } else if (item.kind == ExtItemKind::Choice) {
++            MenuRow r = make_choice(item_label, item_desc, item.choices, item.choice_index,
++                [this, h](int i) {
++                    auto* reg_ptr = &extension_registry();
++                    (void)reg_ptr->set_choice_index(h, i);
++                    if (inv_.ready()) {
++                        enqueue([reg_ptr, h, i]() { (void)reg_ptr->invoke_choice(h, i); });
++                    } else {
++                        (void)reg_ptr->invoke_choice(h, i);
++                    }
++                });
++            p.rows.push_back(std::move(r));
+         } else {
+             MenuRow r = make_action(item_label, item_desc,
+                 [this, h]() {

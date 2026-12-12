@@ -1,0 +1,54 @@
+name: Package
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Configure Lucia Shape
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -T ClangCL
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Check out VISE 0.4.0 for the optional slider menu
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: letilav0/VISE
+          ref: 2f4381534b6f142341bb7283e406e90b96cc3905
+          path: upstream-vise
+          persist-credentials: false
+      - name: Apply only the slider extension
+        run: git -C upstream-vise apply --index ../vise-patch/vise-0.4.0-menu-sliders.patch
+      - name: Configure VISE
+        run: >-
+          cmake -S upstream-vise -B build-menu -G "Visual Studio 17 2022" -A x64
+          -DVISE_BUILD_CORE=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_HOSTS=ON
+          -DVISE_BUILD_MENU_PLUGIN=ON -DVISE_ENABLE_IMGUI_OVERLAY=ON
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      - name: Build and test the menu offline
+        run: cmake --build build-menu --config Release --target vise_menu_offline_smoke --parallel 4
+      - run: ctest --test-dir build-menu -C Release -R vise.offline.menu_plugin_smoke --output-on-failure --no-tests=error
+      - name: Create archives and checksums
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          python tools/package.py --plugin build/Release/lucia-shape.asi \
+            --menu build-menu/plugins/vise-menu/Release/vise-menu.asi "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lucia-shape
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
