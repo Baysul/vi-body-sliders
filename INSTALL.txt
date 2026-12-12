@@ -1,27 +1,31 @@
-Lucia Shape
+How to install Lucia Shape
 
-Use the Xbox Series 1.0.2.1 game build in single player with the Windows x64
-runner and VISE 0.4.0, including vise-menu. This also works under Proton.
+If F4 opens VISE Menu, start at step 1. Otherwise, install VISE 0.4.0 first.
+On Windows, download the Windows x64 Runner Bundle from the link below,
+unzip it and run Install-VISE.cmd.
 https://github.com/letilav0/VISE/releases/tag/v0.4.0
 
-1. Close the game. If upgrading, back up any edits to presets.ini.
-2. Open the folder containing the runner executable and vise_core.dll.
-   Merge this ZIP's plugins folder into the existing plugins folder.
-   Keep the other plugins and your lucia-shape-state.ini file.
+1. Close the game and unzip the Lucia Shape file ending in -win64.zip.
 
-   plugins/
-     lucia-shape.asi
-     lucia-shape/
-       presets.ini
+2. Open the plugins folder you just unzipped. Copy lucia-shape.asi
+   and the whole lucia-shape folder.
 
-3. Start as Lucia. Press F4 and open Extensions & Custom Menus > Lucia Shape.
-   With the standard menu, press Enter on Play as to cycle looks. Use the
-   next, previous, + and - rows to adjust presets and shape. The optional
-   slider menu uses Left and Right. Allow about two seconds per switch.
+3. In your VISE installation, open the plugins folder that contains
+   vise-menu.asi. Paste both items there.
 
-On Proton, if F4 does nothing and vise.log never updates, check the VISE
-loader. The xinput1_4.dll loader uses WINEDLLOVERRIDES="xinput1_4=n,b".
+4. Start the game as Lucia. Press F4 and choose
+   Extensions & Custom Menus > Lucia Shape.
 
-To remove the mod, select Lucia, wait for her original outfit to return,
-turn off Apply shape and quit. Remove plugins/lucia-shape.asi. Keep the
-lucia-shape folder if you want to retain your settings.
+Choose a preset or use + and - to adjust it. Press Enter on Play as to
+cycle through Lucia, Vicki and Mandy. The slider menu is optional.
+
+Updating? Back up any edits to presets.ini first. Keep lucia-shape-state.ini
+for your saved settings.
+
+To uninstall, switch back to Lucia, turn off Apply shape and close the game.
+Delete lucia-shape.asi. You can keep the folder with your settings.
+
+Compatibility
+GTA VI single player, Xbox Series build 1.0.2.1, Windows x64 runner.
+On Proton, if F4 does nothing, check that VISE's xinput1_4.dll is next
+to the runner and set WINEDLLOVERRIDES="xinput1_4=n,b" in your launcher.

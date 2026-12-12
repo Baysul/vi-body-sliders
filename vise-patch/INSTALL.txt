@@ -1,13 +1,13 @@
-Optional slider menu for VISE 0.4.0
+How to install the optional slider menu
 
-This unofficial build of vise-menu adds Left/Right controls to extension
-menus. Lucia Shape also works with the original menu.
+This replaces the standard VISE 0.4.0 menu so you can use Left and Right
+to adjust each setting. Skip this step if you use another custom menu.
 
-1. Install the main Lucia Shape package first. Close the game.
-2. Move your original plugins/vise-menu.asi to a backup folder outside
-   plugins. Skip this add-on if you use another customized menu.
-3. Copy the included vise-menu.asi into plugins. Leave vise_core.dll and
-   your other plugins in place.
-4. Open Lucia Shape and press Left or Right on Play as, a preset or a slider.
+1. Install Lucia Shape first, then close the game.
+2. Open the plugins folder that contains lucia-shape.asi.
+3. Move the original vise-menu.asi somewhere safe outside that folder.
+4. Unzip the optional sliders ZIP and copy its vise-menu.asi into plugins.
+5. Start the game as Lucia. Press F4 and open
+   Extensions & Custom Menus > Lucia Shape. Try Left and Right on a slider.
 
-To undo this change, close the game and restore the backed-up vise-menu.asi.
+To undo this change, close the game and put the original vise-menu.asi back.
